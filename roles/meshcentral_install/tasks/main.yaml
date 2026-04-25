@@ -1,0 +1,56 @@
+---
+- name: Ensure package manager is up to date (Ubuntu/Debian)
+  ansible.builtin.apt:
+    update_cache: yes
+    upgrade: dist
+  when: ansible_os_family == "Debian"
+
+- name: Install container runtime packages
+  ansible.builtin.package:
+    name: "{{ meshcentral_container_runtime_packages }}"
+    state: present
+
+- name: Create MeshCentral directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop: "{{ meshcentral_directories }}"
+
+- name: Render MeshCentral compose file
+  ansible.builtin.template:
+    src: meshcentral-compose.yaml.j2
+    dest: "{{ meshcentral_compose_file }}"
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart MeshCentral
+
+- name: Render MeshCentral config file
+  ansible.builtin.template:
+    src: config.json.j2
+    dest: "{{ meshcentral_config_file }}"
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart MeshCentral
+
+- name: Render MeshCentral systemd unit
+  ansible.builtin.template:
+    src: meshcentral.service.j2
+    dest: "/etc/systemd/system/{{ meshcentral_service_name }}.service"
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload systemd
+    - Restart MeshCentral
+
+- name: Ensure MeshCentral service is enabled and started
+  ansible.builtin.systemd:
+    name: "{{ meshcentral_service_name }}"
+    enabled: yes
+    state: started
+    daemon_reload: yes

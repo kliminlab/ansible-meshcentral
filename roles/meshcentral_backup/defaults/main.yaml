@@ -1,0 +1,10 @@
+---
+meshcentral_backup_source_directories:
+  - meshcentral-data
+  - meshcentral-files
+  - meshcentral-backups
+
+meshcentral_backup_base_dir: /opt/meshcentral
+meshcentral_backup_remote_staging_dir: /tmp/meshcentral-backup
+meshcentral_backup_local_dir: "{{ playbook_dir }}/meshcentral_backups"
+meshcentral_backup_archive_format: gz

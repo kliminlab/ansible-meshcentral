@@ -1,0 +1,15 @@
+[Unit]
+Description=MeshCentral container stack
+Requires=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory={{ meshcentral_base_dir }}
+ExecStart=/usr/bin/{{ meshcentral_runtime }} -f {{ meshcentral_compose_file }} up -d
+ExecStop=/usr/bin/{{ meshcentral_runtime }} -f {{ meshcentral_compose_file }} down
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target

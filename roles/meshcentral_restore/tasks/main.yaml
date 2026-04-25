@@ -1,0 +1,268 @@
+---
+- name: Build restore timestamp
+  ansible.builtin.set_fact:
+    meshcentral_restore_timestamp: "{{ now(fmt='%Y-%m-%d_%H-%M-%S') }}"
+    meshcentral_restore_completed: false
+
+- name: Build remote restore staging directory path
+  ansible.builtin.set_fact:
+    meshcentral_restore_run_remote_dir: "{{ meshcentral_restore_remote_staging_dir }}-{{ meshcentral_restore_timestamp }}"
+
+- name: Build remote archive path
+  ansible.builtin.set_fact:
+    meshcentral_restore_remote_archive: "{{ meshcentral_restore_run_remote_dir }}/{{ meshcentral_restore_selected_archive | default('pending-selection.tar.gz') | basename }}"
+
+- name: Resolve requested backup archive path
+  ansible.builtin.set_fact:
+    meshcentral_restore_requested_archive_path: >-
+      {{
+        meshcentral_restore_archive
+        if (
+          meshcentral_restore_archive | length > 0 and
+          meshcentral_restore_archive.startswith('/')
+        )
+        else (
+          meshcentral_restore_local_backup_dir ~ '/' ~ meshcentral_restore_archive
+          if meshcentral_restore_archive | length > 0
+          else ''
+        )
+      }}
+
+- name: Check MeshCentral base directory
+  ansible.builtin.stat:
+    path: "{{ meshcentral_base_dir }}"
+  register: meshcentral_restore_base_dir_stat
+
+- name: Check MeshCentral compose file
+  ansible.builtin.stat:
+    path: "{{ meshcentral_compose_file }}"
+  register: meshcentral_restore_compose_file_stat
+
+- name: Check MeshCentral systemd unit
+  ansible.builtin.stat:
+    path: "{{ meshcentral_restore_service_unit }}"
+  register: meshcentral_restore_service_unit_stat
+
+- name: Assert MeshCentral install layout exists
+  ansible.builtin.assert:
+    that:
+      - meshcentral_restore_base_dir_stat.stat.exists
+      - meshcentral_restore_base_dir_stat.stat.isdir
+      - meshcentral_restore_compose_file_stat.stat.exists
+      - meshcentral_restore_service_unit_stat.stat.exists
+    fail_msg: >-
+      MeshCentral install layout was not found. Expected base dir {{ meshcentral_base_dir }},
+      compose file {{ meshcentral_compose_file }}, and service unit {{ meshcentral_restore_service_unit }}.
+
+- name: Find host backup archives on controller
+  ansible.builtin.find:
+    paths: "{{ meshcentral_restore_local_backup_dir }}"
+    patterns: "{{ inventory_hostname }}-meshcentral-backup-*.tar.gz"
+    file_type: file
+    recurse: false
+  register: meshcentral_restore_found_archives
+  delegate_to: localhost
+  become: no
+  when: meshcentral_restore_archive | length == 0
+
+- name: Assert host backup archives exist when auto-selecting
+  ansible.builtin.assert:
+    that:
+      - meshcentral_restore_found_archives.matched | int > 0
+    fail_msg: >-
+      No backup archives matching {{ inventory_hostname }}-meshcentral-backup-*.tar.gz
+      were found in {{ meshcentral_restore_local_backup_dir }}.
+  when: meshcentral_restore_archive | length == 0
+
+- name: Check explicitly requested backup archive on controller
+  ansible.builtin.stat:
+    path: "{{ meshcentral_restore_requested_archive_path }}"
+  register: meshcentral_restore_explicit_archive_stat
+  delegate_to: localhost
+  become: no
+  when: meshcentral_restore_archive | length > 0
+
+- name: Assert explicit backup archive exists
+  ansible.builtin.assert:
+    that:
+      - meshcentral_restore_explicit_archive_stat.stat.exists
+      - meshcentral_restore_explicit_archive_stat.stat.isreg
+    fail_msg: "Requested backup archive was not found: {{ meshcentral_restore_requested_archive_path }}"
+  when: meshcentral_restore_archive | length > 0
+
+- name: Select backup archive
+  ansible.builtin.set_fact:
+    meshcentral_restore_selected_archive: >-
+      {{
+        meshcentral_restore_requested_archive_path
+        if meshcentral_restore_archive | length > 0
+        else (
+          meshcentral_restore_found_archives.files
+          | sort(attribute='mtime', reverse=true)
+          | map(attribute='path')
+          | first
+        )
+      }}
+
+- name: Build remote archive path from selected archive
+  ansible.builtin.set_fact:
+    meshcentral_restore_remote_archive: "{{ meshcentral_restore_run_remote_dir }}/{{ meshcentral_restore_selected_archive | basename }}"
+
+- name: List selected archive contents on controller
+  ansible.builtin.command:
+    argv:
+      - tar
+      - -tzf
+      - "{{ meshcentral_restore_selected_archive }}"
+  register: meshcentral_restore_archive_listing
+  delegate_to: localhost
+  become: no
+  changed_when: false
+
+- name: Derive archive top-level directories
+  ansible.builtin.set_fact:
+    meshcentral_restore_archive_top_level_entries: >-
+      {{
+        meshcentral_restore_archive_listing.stdout_lines
+        | map('split', '/')
+        | map('first')
+        | unique
+        | sort
+      }}
+
+- name: Assert archive layout matches MeshCentral directories
+  ansible.builtin.assert:
+    that:
+      - meshcentral_restore_archive_top_level_entries == (meshcentral_restore_source_directories | sort)
+    fail_msg: >-
+      Backup archive {{ meshcentral_restore_selected_archive }} does not match the expected layout.
+      Expected top-level entries {{ meshcentral_restore_source_directories | sort }},
+      got {{ meshcentral_restore_archive_top_level_entries }}.
+
+- name: Ensure remote restore staging directory exists
+  ansible.builtin.file:
+    path: "{{ meshcentral_restore_run_remote_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Copy restore archive to remote staging directory
+  ansible.builtin.copy:
+    src: "{{ meshcentral_restore_selected_archive }}"
+    dest: "{{ meshcentral_restore_remote_archive }}"
+    owner: root
+    group: root
+    mode: '0600'
+
+- name: Find existing MeshCentral source directories
+  ansible.builtin.stat:
+    path: "{{ meshcentral_base_dir }}/{{ item }}"
+  loop: "{{ meshcentral_restore_source_directories }}"
+  register: meshcentral_restore_source_directory_stats
+
+- name: Build existing MeshCentral source directory list
+  ansible.builtin.set_fact:
+    meshcentral_restore_existing_source_directories: >-
+      {{
+        meshcentral_restore_source_directory_stats.results
+        | selectattr('stat.exists')
+        | map(attribute='item')
+        | list
+      }}
+
+- name: Restore MeshCentral data from backup archive
+  block:
+    - name: Stop MeshCentral service
+      ansible.builtin.systemd:
+        name: "{{ meshcentral_service_name }}"
+        state: stopped
+
+    - name: Move current MeshCentral directories aside
+      ansible.builtin.command:
+        argv:
+          - mv
+          - "{{ meshcentral_base_dir }}/{{ item }}"
+          - "{{ meshcentral_base_dir }}/{{ item }}.pre-restore-{{ meshcentral_restore_timestamp }}"
+      loop: "{{ meshcentral_restore_existing_source_directories }}"
+
+    - name: Extract backup archive into MeshCentral base directory
+      ansible.builtin.command:
+        argv:
+          - tar
+          - -C
+          - "{{ meshcentral_base_dir }}"
+          - -xzf
+          - "{{ meshcentral_restore_remote_archive }}"
+
+    - name: Ensure restored MeshCentral directories have expected metadata
+      ansible.builtin.file:
+        path: "{{ meshcentral_base_dir }}/{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop: "{{ meshcentral_restore_source_directories }}"
+
+    - name: Start MeshCentral service
+      ansible.builtin.systemd:
+        name: "{{ meshcentral_service_name }}"
+        state: started
+
+    - name: Verify MeshCentral service is active
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - "{{ meshcentral_service_name }}"
+      register: meshcentral_restore_service_state
+      changed_when: false
+
+    - name: Assert MeshCentral service is active after restore
+      ansible.builtin.assert:
+        that:
+          - meshcentral_restore_service_state.stdout == 'active'
+        fail_msg: "MeshCentral service did not become active after restore."
+
+    - name: Mark restore as completed
+      ansible.builtin.set_fact:
+        meshcentral_restore_completed: true
+  rescue:
+    - name: Remove partially restored MeshCentral directories
+      ansible.builtin.file:
+        path: "{{ meshcentral_base_dir }}/{{ item }}"
+        state: absent
+      loop: "{{ meshcentral_restore_source_directories }}"
+
+    - name: Restore previous MeshCentral directories after failed restore
+      ansible.builtin.command:
+        argv:
+          - mv
+          - "{{ meshcentral_base_dir }}/{{ item }}.pre-restore-{{ meshcentral_restore_timestamp }}"
+          - "{{ meshcentral_base_dir }}/{{ item }}"
+      loop: "{{ meshcentral_restore_existing_source_directories }}"
+
+    - name: Start MeshCentral service after rollback
+      ansible.builtin.systemd:
+        name: "{{ meshcentral_service_name }}"
+        state: started
+
+    - name: Fail restore after rollback
+      ansible.builtin.fail:
+        msg: >-
+          MeshCentral restore failed and rollback was attempted. Inspect the task output above
+          and verify the service state on the target host.
+  always:
+    - name: Remove remote restore staging directory
+      ansible.builtin.file:
+        path: "{{ meshcentral_restore_run_remote_dir }}"
+        state: absent
+
+- name: Remove pre-restore directories after successful restore
+  ansible.builtin.file:
+    path: "{{ meshcentral_base_dir }}/{{ item }}.pre-restore-{{ meshcentral_restore_timestamp }}"
+    state: absent
+  loop: "{{ meshcentral_restore_existing_source_directories }}"
+  when:
+    - meshcentral_restore_completed
+    - meshcentral_restore_remove_pre_restore | bool

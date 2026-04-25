@@ -1,0 +1,53 @@
+---
+- name: Build backup timestamp
+  ansible.builtin.set_fact:
+    meshcentral_backup_timestamp: "{{ now(fmt='%Y-%m-%d_%H-%M-%S') }}"
+
+- name: Build remote staging directory path
+  ansible.builtin.set_fact:
+    meshcentral_backup_run_remote_dir: "{{ meshcentral_backup_remote_staging_dir }}-{{ meshcentral_backup_timestamp }}"
+
+- name: Build backup archive name
+  ansible.builtin.set_fact:
+    meshcentral_backup_archive_name: "{{ inventory_hostname }}-meshcentral-backup-{{ meshcentral_backup_timestamp }}.tar.gz"
+
+- name: Build tar command arguments
+  ansible.builtin.set_fact:
+    meshcentral_backup_tar_argv: >-
+      {{
+        ['tar', '-C', meshcentral_backup_base_dir, '-czf', meshcentral_backup_run_remote_dir ~ '/' ~ meshcentral_backup_archive_name]
+        + meshcentral_backup_source_directories
+      }}
+
+- name: Ensure remote staging directory exists
+  ansible.builtin.file:
+    path: "{{ meshcentral_backup_run_remote_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Ensure local backup directory exists
+  ansible.builtin.file:
+    path: "{{ meshcentral_backup_local_dir }}"
+    state: directory
+    mode: '0755'
+  delegate_to: localhost
+  become: no
+
+- name: Create and fetch MeshCentral backup archive
+  block:
+    - name: Archive MeshCentral directories on remote host
+      ansible.builtin.command:
+        argv: "{{ meshcentral_backup_tar_argv }}"
+
+    - name: Copy MeshCentral archive to controller
+      ansible.builtin.fetch:
+        src: "{{ meshcentral_backup_run_remote_dir }}/{{ meshcentral_backup_archive_name }}"
+        dest: "{{ meshcentral_backup_local_dir }}/"
+        flat: yes
+  always:
+    - name: Remove remote staging directory
+      ansible.builtin.file:
+        path: "{{ meshcentral_backup_run_remote_dir }}"
+        state: absent

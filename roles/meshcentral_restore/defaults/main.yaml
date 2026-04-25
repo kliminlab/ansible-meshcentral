@@ -1,0 +1,15 @@
+---
+meshcentral_service_name: meshcentral
+meshcentral_base_dir: /opt/meshcentral
+meshcentral_compose_file: "{{ meshcentral_base_dir }}/compose.yaml"
+meshcentral_restore_service_unit: "/etc/systemd/system/{{ meshcentral_service_name }}.service"
+
+meshcentral_restore_source_directories:
+  - meshcentral-data
+  - meshcentral-files
+  - meshcentral-backups
+
+meshcentral_restore_local_backup_dir: "{{ playbook_dir }}/meshcentral_backups"
+meshcentral_restore_archive: ""
+meshcentral_restore_remote_staging_dir: /tmp/meshcentral-restore
+meshcentral_restore_remove_pre_restore: true
